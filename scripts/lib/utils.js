@@ -108,15 +108,52 @@ function getProjectName() {
 }
 
 /**
+ * Sanitize a string for use as a session filename segment.
+ * Replaces characters not in [a-zA-Z0-9_-] with hyphens,
+ * collapses consecutive hyphens, strips leading/trailing hyphens,
+ * and strips leading dots (hidden dir names like ".claude").
+ * Returns null if the result is empty after sanitization.
+ */
+function sanitizeSessionId(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  // Check for non-ASCII content before sanitizing (used for disambiguation below)
+  const hasNonAscii = /[^\x00-\x7F]/.test(raw);
+  // Normalize: strip leading dots before all paths (so '.foo' and 'foo' hash identically)
+  const normalized = raw.replace(/^\.+/, '');
+  const sanitized = normalized
+    .replace(/[^a-zA-Z0-9_-]/g, '-') // replace invalid chars
+    .replace(/-{2,}/g, '-')          // collapse runs of hyphens
+    .replace(/^-+|-+$/g, '');        // trim leading/trailing hyphens
+  if (sanitized.length > 0) {
+    if (!hasNonAscii) return sanitized;
+    // Mixed-script names (e.g., '我的app') retain ASCII part but need
+    // disambiguation — 'app' and '我的app' must not collide.
+    // Hash the normalized input so '.foo' and 'foo' variants are consistent.
+    const crypto = require('crypto');
+    const suffix = crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 6);
+    return `${sanitized}-${suffix}`;
+  }
+  // Pure non-ASCII names (CJK, Cyrillic, emoji, symbols like ₿/™/♥) — hash.
+  // Only whitespace + punctuation (\p{P}) is "not meaningful".
+  const meaningful = normalized.replace(/[\s\p{P}]/gu, '');
+  if (meaningful.length === 0) return null;
+  const crypto = require('crypto');
+  return crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 8);
+}
+
+/**
  * Get short session ID from CLAUDE_SESSION_ID environment variable
- * Returns last 8 characters, falls back to project name then 'default'
+ * Returns last 8 characters, falls back to sanitized project name then 'default'.
+ * Output is always safe for use in session filenames (matches SESSION_FILENAME_REGEX).
  */
 function getSessionIdShort(fallback = 'default') {
   const sessionId = process.env.CLAUDE_SESSION_ID;
   if (sessionId && sessionId.length > 0) {
-    return sessionId.slice(-8);
+    const sanitized = sanitizeSessionId(sessionId.slice(-8));
+    if (sanitized) return sanitized;
+    // Session ID sanitized to empty (e.g., all whitespace) — fall through
   }
-  return getProjectName() || fallback;
+  return sanitizeSessionId(getProjectName()) || sanitizeSessionId(fallback) || 'default';
 }
 
 /**
@@ -535,6 +572,7 @@ module.exports = {
   getDateTimeString,
 
   // Session/Project
+  sanitizeSessionId,
   getSessionIdShort,
   getGitRepoName,
   getProjectName,

@@ -118,17 +118,119 @@ function runTests() {
     assert.ok(name && name.length > 0);
   })) passed++; else failed++;
 
+  // sanitizeSessionId tests
+  console.log('\nsanitizeSessionId:');
+
+  if (test('sanitizeSessionId strips leading dots (.claude → claude)', () => {
+    assert.strictEqual(utils.sanitizeSessionId('.claude'), 'claude');
+  })) passed++; else failed++;
+
+  if (test('sanitizeSessionId replaces dots in middle (my.project → my-project)', () => {
+    assert.strictEqual(utils.sanitizeSessionId('my.project'), 'my-project');
+  })) passed++; else failed++;
+
+  if (test('sanitizeSessionId replaces spaces (my project → my-project)', () => {
+    assert.strictEqual(utils.sanitizeSessionId('my project'), 'my-project');
+  })) passed++; else failed++;
+
+  if (test('sanitizeSessionId replaces special chars (project@v2 → project-v2)', () => {
+    assert.strictEqual(utils.sanitizeSessionId('project@v2'), 'project-v2');
+  })) passed++; else failed++;
+
+  if (test('sanitizeSessionId collapses consecutive hyphens', () => {
+    assert.strictEqual(utils.sanitizeSessionId('a...b'), 'a-b');
+  })) passed++; else failed++;
+
+  if (test('sanitizeSessionId preserves valid chars', () => {
+    assert.strictEqual(utils.sanitizeSessionId('my-project_123'), 'my-project_123');
+  })) passed++; else failed++;
+
+  if (test('sanitizeSessionId returns null for empty string', () => {
+    assert.strictEqual(utils.sanitizeSessionId(''), null);
+  })) passed++; else failed++;
+
+  if (test('sanitizeSessionId returns null for null/undefined', () => {
+    assert.strictEqual(utils.sanitizeSessionId(null), null);
+    assert.strictEqual(utils.sanitizeSessionId(undefined), null);
+  })) passed++; else failed++;
+
+  if (test('sanitizeSessionId returns null for dots-only string (no meaningful content)', () => {
+    assert.strictEqual(utils.sanitizeSessionId('...'), null);
+  })) passed++; else failed++;
+
+  if (test('sanitizeSessionId strips leading/trailing hyphens after replacement', () => {
+    assert.strictEqual(utils.sanitizeSessionId('.@foo@.'), 'foo');
+  })) passed++; else failed++;
+
+  if (test('sanitizeSessionId returns distinct hashes for different non-ASCII names', () => {
+    // P1 fix: CJK/Cyrillic project names must not all collapse to 'default'
+    const chinese = utils.sanitizeSessionId('我的项目');
+    const cyrillic = utils.sanitizeSessionId('проект');
+    const emoji = utils.sanitizeSessionId('🚀🎉');
+    assert.ok(chinese !== null, 'Chinese name should produce a hash, not null');
+    assert.ok(cyrillic !== null, 'Cyrillic name should produce a hash, not null');
+    assert.ok(emoji !== null, 'Emoji name should produce a hash, not null');
+    assert.notStrictEqual(chinese, cyrillic, 'Different non-ASCII names must produce different hashes');
+    assert.notStrictEqual(chinese, emoji, 'Different non-ASCII names must produce different hashes');
+    // All should be 8-char hex (valid for SESSION_FILENAME_REGEX)
+    assert.ok(/^[a-f0-9]{8}$/.test(chinese), `Should be 8-char hex, got: "${chinese}"`);
+    assert.ok(/^[a-f0-9]{8}$/.test(cyrillic), `Should be 8-char hex, got: "${cyrillic}"`);
+    assert.ok(/^[a-f0-9]{8}$/.test(emoji), `Should be 8-char hex, got: "${emoji}"`);
+  })) passed++; else failed++;
+
+  if (test('sanitizeSessionId disambiguates mixed-script names from pure ASCII', () => {
+    // '我的app' and 'app' must NOT collide
+    const mixed = utils.sanitizeSessionId('我的app');
+    const pure = utils.sanitizeSessionId('app');
+    assert.strictEqual(pure, 'app', 'Pure ASCII should be unchanged');
+    assert.notStrictEqual(mixed, pure, 'Mixed-script name must differ from pure ASCII');
+    assert.ok(mixed.startsWith('app-'), `Mixed-script should start with ASCII part + hash suffix, got: "${mixed}"`);
+    // Two different mixed-script names with same ASCII part must differ
+    const mixed2 = utils.sanitizeSessionId('他的app');
+    assert.notStrictEqual(mixed, mixed2, 'Different non-ASCII prefixes with same ASCII must produce different results');
+  })) passed++; else failed++;
+
+  if (test('sanitizeSessionId hash is stable (same input → same output)', () => {
+    const first = utils.sanitizeSessionId('日本語プロジェクト');
+    const second = utils.sanitizeSessionId('日本語プロジェクト');
+    assert.strictEqual(first, second, 'Same non-ASCII input must produce identical hash');
+  })) passed++; else failed++;
+
+  if (test('sanitizeSessionId returns null for Unicode-punctuation-only input', () => {
+    // Unicode ellipsis, CJK period, and other non-ASCII punctuation are not meaningful
+    assert.strictEqual(utils.sanitizeSessionId('…'), null);
+    assert.strictEqual(utils.sanitizeSessionId('。'), null);
+    assert.strictEqual(utils.sanitizeSessionId('«»'), null);
+  })) passed++; else failed++;
+
+  if (test('sanitizeSessionId dot-prefixed and non-dot versions hash consistently', () => {
+    // '.foo' and 'foo' should produce the same sanitized result (dots stripped first)
+    assert.strictEqual(utils.sanitizeSessionId('.claude'), utils.sanitizeSessionId('claude'));
+    assert.strictEqual(utils.sanitizeSessionId('..myproject'), utils.sanitizeSessionId('myproject'));
+  })) passed++; else failed++;
+
+  if (test('sanitizeSessionId is idempotent (applying twice gives same result)', () => {
+    const inputs = ['.claude', 'my.project', 'project@v2', 'a...b', 'my-project_123'];
+    for (const input of inputs) {
+      const once = utils.sanitizeSessionId(input);
+      const twice = utils.sanitizeSessionId(once);
+      assert.strictEqual(once, twice, `sanitizeSessionId should be idempotent for "${input}"`);
+    }
+  })) passed++; else failed++;
+
   // Session ID tests
   console.log('\nSession ID Functions:');
 
-  if (test('getSessionIdShort falls back to project name', () => {
+  if (test('getSessionIdShort falls back to sanitized project name', () => {
     const original = process.env.CLAUDE_SESSION_ID;
     delete process.env.CLAUDE_SESSION_ID;
     try {
       const shortId = utils.getSessionIdShort();
-      assert.strictEqual(shortId, utils.getProjectName());
+      const expected = utils.sanitizeSessionId(utils.getProjectName());
+      assert.strictEqual(shortId, expected);
     } finally {
-      if (original) process.env.CLAUDE_SESSION_ID = original;
+      if (original !== undefined) process.env.CLAUDE_SESSION_ID = original;
+      else delete process.env.CLAUDE_SESSION_ID;
     }
   })) passed++; else failed++;
 
@@ -152,6 +254,30 @@ function runTests() {
       if (original) process.env.CLAUDE_SESSION_ID = original;
       else delete process.env.CLAUDE_SESSION_ID;
     }
+  })) passed++; else failed++;
+
+  if (test('getSessionIdShort sanitizes explicit fallback parameter', () => {
+    // Use subprocess at CWD=/ so getProjectName() returns null and fallback is reached.
+    // Same approach as Round 85 to ensure cross-platform compatibility.
+    if (process.platform === 'win32') {
+      console.log('    (skipped — root CWD differs on Windows)');
+      return true;
+    }
+    const utilsPath = path.join(__dirname, '..', '..', 'scripts', 'lib', 'utils.js');
+    const script = `
+      const utils = require('${utilsPath.replace(/'/g, "\\'")}');
+      process.stdout.write(utils.getSessionIdShort('my.fallback'));
+    `;
+    const { spawnSync } = require('child_process');
+    const result = spawnSync('node', ['-e', script], {
+      encoding: 'utf8',
+      cwd: '/',
+      env: { ...process.env, CLAUDE_SESSION_ID: '' },
+      timeout: 10000
+    });
+    assert.strictEqual(result.status, 0, `Should exit 0, got status ${result.status}. stderr: ${result.stderr}`);
+    // fallback should be sanitized: 'my.fallback' → 'my-fallback'
+    assert.strictEqual(result.stdout, 'my-fallback');
   })) passed++; else failed++;
 
   // File operations tests
@@ -1415,25 +1541,30 @@ function runTests() {
   // ── Round 97: getSessionIdShort with whitespace-only CLAUDE_SESSION_ID ──
   console.log('\nRound 97: getSessionIdShort (whitespace-only session ID):');
 
-  if (test('getSessionIdShort returns whitespace when CLAUDE_SESSION_ID is all spaces', () => {
-    // utils.js line 116: if (sessionId && sessionId.length > 0) — '   ' is truthy
-    // and has length > 0, so it passes the check instead of falling back.
-    const original = process.env.CLAUDE_SESSION_ID;
-    try {
-      process.env.CLAUDE_SESSION_ID = '          ';  // 10 spaces
-      const result = utils.getSessionIdShort('fallback');
-      // slice(-8) on 10 spaces returns 8 spaces — not the expected fallback
-      assert.strictEqual(result, '        ',
-        'Whitespace-only ID should return 8 trailing spaces (no trim check)');
-      assert.strictEqual(result.trim().length, 0,
-        'Result should be entirely whitespace (demonstrating the missing trim)');
-    } finally {
-      if (original !== undefined) {
-        process.env.CLAUDE_SESSION_ID = original;
-      } else {
-        delete process.env.CLAUDE_SESSION_ID;
-      }
+  if (test('getSessionIdShort sanitizes whitespace-only CLAUDE_SESSION_ID to fallback', () => {
+    // Whitespace-only session ID: slice(-8) → '        ', sanitizeSessionId replaces
+    // spaces with hyphens → '--------', collapses → '-', strips → '', returns null.
+    // Then falls through to sanitized project name (or 'default' at root).
+    if (process.platform === 'win32') {
+      console.log('    (skipped — root CWD differs on Windows)');
+      return true;
     }
+    const utilsPath = path.join(__dirname, '..', '..', 'scripts', 'lib', 'utils.js');
+    const script = `
+      const utils = require('${utilsPath.replace(/'/g, "\\'")}');
+      process.stdout.write(utils.getSessionIdShort('fallback'));
+    `;
+    const { spawnSync } = require('child_process');
+    const result = spawnSync('node', ['-e', script], {
+      encoding: 'utf8',
+      cwd: '/',
+      env: { ...process.env, CLAUDE_SESSION_ID: '          ' },
+      timeout: 10000
+    });
+    assert.strictEqual(result.status, 0, `Should exit 0, got status ${result.status}. stderr: ${result.stderr}`);
+    // At root: project name is null → fallback 'fallback' is used (already clean)
+    assert.strictEqual(result.stdout, 'fallback',
+      'Whitespace-only ID should sanitize to null and fall through to fallback');
   })) passed++; else failed++;
 
   // ── Round 97: countInFile with same RegExp object called twice (lastIndex reuse) ──
