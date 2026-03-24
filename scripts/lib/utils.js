@@ -28,10 +28,43 @@ function getClaudeDir() {
 }
 
 /**
- * Get the sessions directory
+ * Get the sessions directory.
+ * Uses ~/.claude/session-data/ for new installs but falls back to
+ * ~/.claude/sessions/ when the legacy directory exists and the new one
+ * does not, so existing session history is never silently lost.
  */
 function getSessionsDir() {
-  return path.join(getClaudeDir(), 'sessions');
+  const newDir = path.join(getClaudeDir(), 'session-data');
+  const legacyDir = path.join(getClaudeDir(), 'sessions');
+
+  // If the new directory already exists, always use it
+  if (fs.existsSync(newDir)) {
+    return newDir;
+  }
+
+  // If legacy directory exists, try atomic rename migration.
+  // We intentionally avoid a copy-based fallback: a non-atomic copy can
+  // leave partial data in newDir on failure, causing future calls to
+  // prefer incomplete session history. If rename fails (e.g. cross-device
+  // mount), we keep using legacyDir — the auto-cleanup risk only applies
+  // to the default same-device case where rename succeeds.
+  if (fs.existsSync(legacyDir)) {
+    try {
+      fs.renameSync(legacyDir, newDir);
+      return newDir;
+    } catch (renameErr) {
+      // Another process may have completed the migration concurrently.
+      // Re-check before falling back.
+      if (fs.existsSync(newDir)) {
+        return newDir;
+      }
+      log(`[Utils] getSessionsDir: rename failed (${renameErr.code || renameErr.message}), using legacy dir`);
+      return legacyDir;
+    }
+  }
+
+  // Fresh install — use new path
+  return newDir;
 }
 
 /**
